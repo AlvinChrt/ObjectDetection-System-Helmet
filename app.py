@@ -1,62 +1,80 @@
 import streamlit as st
-import tempfile
 import cv2
 import numpy as np
+import tempfile
 from ultralytics import YOLO
 from deep_sort_realtime.deepsort_tracker import DeepSort
 
-# ==========================
+# =========================
 # CONFIG
-# ==========================
-CONF_THRESHOLD = 0.6
+# =========================
+MODEL_PATH = "best.pt"     # path model YOLOv8
+CONF_THRESHOLD = 0.5
+IMG_SIZE = 640
 
-st.set_page_config(page_title="Helmet Violation Detection", layout="wide")
-st.title("Helmet Violation Detection (YOLOv8 + DeepSORT)")
+MIN_TRACK_FRAMES = 5       # filter ID sementara
+MAX_AGE = 60
 
-# ==========================
+# =========================
+# STREAMLIT UI
+# =========================
+st.set_page_config(page_title="Helmet Detection", layout="wide")
+st.title("🚦 Deteksi Helm Pengendara Motor")
+
+uploaded_video = st.file_uploader(
+    "Upload video (.mp4)",
+    type=["mp4"]
+)
+
+# =========================
 # LOAD MODEL & TRACKER
-# ==========================
-model = YOLO("best.pt")
+# =========================
+@st.cache_resource
+def load_model():
+    return YOLO(MODEL_PATH)
+
+model = load_model()
 
 tracker = DeepSort(
-    max_age=30,
+    max_age=MAX_AGE,
     n_init=3,
     max_iou_distance=0.7
 )
 
-# ==========================
-# UI
-# ==========================
-uploaded_video = st.file_uploader("Upload Video", type=["mp4", "avi", "mov"])
-
-if uploaded_video:
+# =========================
+# MAIN PROCESS
+# =========================
+if uploaded_video is not None:
     tfile = tempfile.NamedTemporaryFile(delete=False)
     tfile.write(uploaded_video.read())
 
     cap = cv2.VideoCapture(tfile.name)
 
     stframe = st.empty()
+
+    helmet_ids = set()
+    no_helmet_ids = set()
+    track_life = {}
+
+    st.markdown("### 📊 Hasil Counting")
+
     col1, col2 = st.columns(2)
-
     with col1:
-        st.markdown("### 🚦 Total Unique Violators")
-        violator_count_display = st.empty()
-
+        helmet_metric = st.metric("✅ Menggunakan Helm", 0)
     with col2:
-        st.markdown("### ℹ️ Info")
-        st.write("Class: without_helm")
+        no_helmet_metric = st.metric("❌ Tanpa Helm", 0)
 
-    # ==========================
-    # UNIQUE VIOLATOR STORAGE
-    # ==========================
-    violator_ids = set()
-
-    while True:
+    while cap.isOpened():
         ret, frame = cap.read()
         if not ret:
             break
 
-        results = model.predict(frame, conf=CONF_THRESHOLD, verbose=False)[0]
+        frame = cv2.resize(frame, (IMG_SIZE, int(frame.shape[0] * IMG_SIZE / frame.shape[1])))
+
+        # =========================
+        # YOLO DETECTION
+        # =========================
+        results = model(frame, conf=CONF_THRESHOLD, verbose=False)[0]
 
         detections = []
 
@@ -64,15 +82,18 @@ if uploaded_video:
             for box in results.boxes:
                 x1, y1, x2, y2 = map(int, box.xyxy[0])
                 conf = float(box.conf[0])
-                cls = int(box.cls[0])
-                label = model.names[cls]
+                cls_id = int(box.cls[0])
+                cls_name = model.names[cls_id]
 
-                detections.append([
+                detections.append((
                     [x1, y1, x2 - x1, y2 - y1],
                     conf,
-                    label
-                ])
+                    cls_name
+                ))
 
+        # =========================
+        # DEEPSORT TRACKING
+        # =========================
         tracks = tracker.update_tracks(detections, frame=frame)
 
         for track in tracks:
@@ -80,19 +101,37 @@ if uploaded_video:
                 continue
 
             track_id = track.track_id
-            label = track.get_det_class()
             l, t, r, b = map(int, track.to_ltrb())
 
-            if label == "without_helm":
-                violator_ids.add(track_id)
-                color = (0, 0, 255)
-            else:
-                color = (0, 255, 0)
+            class_name = track.get_det_class()
 
+            # umur track
+            track_life[track_id] = track_life.get(track_id, 0) + 1
+            if track_life[track_id] < MIN_TRACK_FRAMES:
+                continue
+
+            # =========================
+            # COLOR & COUNTING
+            # =========================
+            if class_name == "without_helm":
+                color = (0, 0, 255)  # merah
+                no_helmet_ids.add(track_id)
+
+            elif class_name == "with_helm":
+                color = (0, 255, 0)  # hijau
+                helmet_ids.add(track_id)
+
+            else:
+                color = (255, 255, 255)
+
+            # =========================
+            # DRAW
+            # =========================
             cv2.rectangle(frame, (l, t), (r, b), color, 2)
+            label = f"{class_name} | ID {track_id}"
             cv2.putText(
                 frame,
-                f"ID {track_id} - {label}",
+                label,
                 (l, t - 10),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.6,
@@ -100,13 +139,22 @@ if uploaded_video:
                 2
             )
 
-        violator_count_display.metric(
-            label="Unique Violators",
-            value=len(violator_ids)
+        # =========================
+        # UPDATE METRICS
+        # =========================
+        helmet_metric.metric(
+            "✅ Menggunakan Helm",
+            len(helmet_ids)
+        )
+        no_helmet_metric.metric(
+            "❌ Tanpa Helm",
+            len(no_helmet_ids)
         )
 
+        # =========================
+        # DISPLAY
+        # =========================
         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        stframe.image(frame_rgb, channels="RGB")
+        stframe.image(frame_rgb, channels="RGB", use_container_width=True)
 
     cap.release()
-    st.success("Video processing finished.")
