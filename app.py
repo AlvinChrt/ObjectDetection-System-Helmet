@@ -3,158 +3,201 @@ import cv2
 import numpy as np
 import tempfile
 from ultralytics import YOLO
-from deep_sort_realtime.deepsort_tracker import DeepSort
 
-# =========================
-# CONFIG
-# =========================
-MODEL_PATH = "best.pt"     # path model YOLOv8
-CONF_THRESHOLD = 0.5
-IMG_SIZE = 640
-
-MIN_TRACK_FRAMES = 5       # filter ID sementara
-MAX_AGE = 60
-
-# =========================
-# STREAMLIT UI
-# =========================
-st.set_page_config(page_title="Helmet Detection", layout="wide")
-st.title("🚦 Deteksi Helm Pengendara Motor")
-
-uploaded_video = st.file_uploader(
-    "Upload video (.mp4)",
-    type=["mp4"]
+# =============================
+# PAGE CONFIG
+# =============================
+st.set_page_config(
+    page_title="Helmet Detection System",
+    page_icon="🪖",
+    layout="wide"
 )
 
-# =========================
-# LOAD MODEL & TRACKER
-# =========================
+# =============================
+# LOAD MODEL
+# =============================
 @st.cache_resource
 def load_model():
-    return YOLO(MODEL_PATH)
+    return YOLO("best.pt")
 
 model = load_model()
 
-tracker = DeepSort(
-    max_age=MAX_AGE,
-    n_init=3,
-    max_iou_distance=0.7
+# =============================
+# SIDEBAR
+# =============================
+st.sidebar.title("🪖 Helmet Detection")
+menu = st.sidebar.radio(
+    "Pilih Mode Deteksi",
+    ["📸 Kamera", "🖼️ Foto", "🎥 Video", "ℹ️ Tentang Aplikasi"]
 )
 
-# =========================
-# MAIN PROCESS
-# =========================
-if uploaded_video is not None:
-    tfile = tempfile.NamedTemporaryFile(delete=False)
-    tfile.write(uploaded_video.read())
+st.sidebar.markdown("---")
 
-    cap = cv2.VideoCapture(tfile.name)
+# =============================
+# HEADER
+# =============================
+st.markdown(
+    """
+    <h2 style='text-align:center;'>Sistem Deteksi Penggunaan Helm Pengendara Motor</h2>
+    <p style='text-align:center; color:gray;'>
+    Menggunakan YOLOv8 dan Streamlit
+    </p>
+    """,
+    unsafe_allow_html=True
+)
 
-    stframe = st.empty()
+# =============================
+# CAMERA INPUT MODE
+# =============================
+if menu == "📸 Kamera":
+    st.subheader("📸 Deteksi Helm Menggunakan Kamera")
 
-    helmet_ids = set()
-    no_helmet_ids = set()
-    track_life = {}
+    img_file = st.camera_input("Ambil gambar dari kamera")
 
-    st.markdown("### 📊 Hasil Counting")
+    if img_file:
+        bytes_data = img_file.getvalue()
+        img = cv2.imdecode(
+            np.frombuffer(bytes_data, np.uint8),
+            cv2.IMREAD_COLOR
+        )
 
-    col1, col2 = st.columns(2)
-    with col1:
-        helmet_metric = st.metric("✅ Menggunakan Helm", 0)
-    with col2:
-        no_helmet_metric = st.metric("❌ Tanpa Helm", 0)
+        results = model(img, conf=0.5)[0]
 
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
+        for box in results.boxes:
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            cls = model.names[int(box.cls[0])]
 
-        frame = cv2.resize(frame, (IMG_SIZE, int(frame.shape[0] * IMG_SIZE / frame.shape[1])))
-
-        # =========================
-        # YOLO DETECTION
-        # =========================
-        results = model(frame, conf=CONF_THRESHOLD, verbose=False)[0]
-
-        detections = []
-
-        if results.boxes is not None:
-            for box in results.boxes:
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                conf = float(box.conf[0])
-                cls_id = int(box.cls[0])
-                cls_name = model.names[cls_id]
-
-                detections.append((
-                    [x1, y1, x2 - x1, y2 - y1],
-                    conf,
-                    cls_name
-                ))
-
-        # =========================
-        # DEEPSORT TRACKING
-        # =========================
-        tracks = tracker.update_tracks(detections, frame=frame)
-
-        for track in tracks:
-            if not track.is_confirmed():
-                continue
-
-            track_id = track.track_id
-            l, t, r, b = map(int, track.to_ltrb())
-
-            class_name = track.get_det_class()
-
-            # umur track
-            track_life[track_id] = track_life.get(track_id, 0) + 1
-            if track_life[track_id] < MIN_TRACK_FRAMES:
-                continue
-
-            # =========================
-            # COLOR & COUNTING
-            # =========================
-            if class_name == "without_helm":
-                color = (0, 0, 255)  # merah
-                no_helmet_ids.add(track_id)
-
-            elif class_name == "with_helm":
-                color = (0, 255, 0)  # hijau
-                helmet_ids.add(track_id)
-
-            else:
-                color = (255, 255, 255)
-
-            # =========================
-            # DRAW
-            # =========================
-            cv2.rectangle(frame, (l, t), (r, b), color, 2)
-            label = f"{class_name} | ID {track_id}"
+            color = (0, 255, 0) if cls == "with_helm" else (0, 0, 255)
+            cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
             cv2.putText(
-                frame,
-                label,
-                (l, t - 10),
+                img,
+                cls,
+                (x1, y1 - 10),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
+                0.7,
                 color,
                 2
             )
 
-        # =========================
-        # UPDATE METRICS
-        # =========================
-        helmet_metric.metric(
-            "✅ Menggunakan Helm",
-            len(helmet_ids)
-        )
-        no_helmet_metric.metric(
-            "❌ Tanpa Helm",
-            len(no_helmet_ids)
+        st.image(img, channels="BGR", caption="Hasil Deteksi")
+
+# =============================
+# IMAGE UPLOAD MODE
+# =============================
+elif menu == "🖼️ Foto":
+    st.subheader("🖼️ Deteksi Helm dari Foto")
+
+    img_file = st.file_uploader(
+        "Upload gambar (.jpg / .png)",
+        type=["jpg", "jpeg", "png"]
+    )
+
+    if img_file:
+        bytes_data = img_file.read()
+        img = cv2.imdecode(
+            np.frombuffer(bytes_data, np.uint8),
+            cv2.IMREAD_COLOR
         )
 
-        # =========================
-        # DISPLAY
-        # =========================
-        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        stframe.image(frame_rgb, channels="RGB", use_container_width=True)
+        results = model(img, conf=0.5)[0]
 
-    cap.release()
+        for box in results.boxes:
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            cls = model.names[int(box.cls[0])]
+
+            color = (0, 255, 0) if cls == "with_helm" else (0, 0, 255)
+            cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(
+                img,
+                cls,
+                (x1, y1 - 10),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                color,
+                2
+            )
+
+        st.image(img, channels="BGR", caption="Hasil Deteksi Foto")
+
+# =============================
+# VIDEO UPLOAD MODE
+# =============================
+elif menu == "🎥 Video":
+    st.subheader("🎥 Deteksi Helm dari Video")
+
+    video_file = st.file_uploader(
+        "Upload video (.mp4)",
+        type=["mp4"]
+    )
+
+    if video_file:
+        tfile = tempfile.NamedTemporaryFile(delete=False)
+        tfile.write(video_file.read())
+
+        cap = cv2.VideoCapture(tfile.name)
+
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+
+        output_file = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        out = cv2.VideoWriter(
+            output_file.name, fourcc, fps, (width, height)
+        )
+
+        progress = st.progress(0)
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        current = 0
+
+        while cap.isOpened():
+            ret, frame = cap.read()
+            if not ret:
+                break
+
+            results = model(frame, conf=0.5)[0]
+
+            for box in results.boxes:
+                x1, y1, x2, y2 = map(int, box.xyxy[0])
+                cls = model.names[int(box.cls[0])]
+
+                color = (0, 255, 0) if cls == "with_helm" else (0, 0, 255)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                cv2.putText(
+                    frame,
+                    cls,
+                    (x1, y1 - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    color,
+                    2
+                )
+
+            out.write(frame)
+            current += 1
+            progress.progress(min(current / frame_count, 1.0))
+
+        cap.release()
+        out.release()
+
+        st.success("✅ Video berhasil diproses")
+        st.video(output_file.name)
+
+# =============================
+# ABOUT
+# =============================
+else:
+    st.subheader("ℹ️ Tentang Aplikasi")
+    st.markdown(
+        """
+        Aplikasi ini digunakan untuk mendeteksi penggunaan helm pada pengendara motor
+        menggunakan model **YOLOv8**.
+
+        **Fitur Utama:**
+        - Deteksi helm menggunakan kamera
+        - Deteksi dari video (.mp4)
+        - Visualisasi bounding box
+
+        Aplikasi ini dikembangkan sebagai bagian dari penelitian dan tugas akhir.
+        """
+    )
