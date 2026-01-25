@@ -40,7 +40,7 @@ st.markdown(
     """
     <h2 style='text-align:center;'>Sistem Deteksi Penggunaan Helm Pengendara Motor</h2>
     <p style='text-align:center; color:gray;'>
-    Menggunakan YOLOv8 dan Streamlit
+    Menggunakan YOLOv8
     </p>
     """,
     unsafe_allow_html=True
@@ -195,9 +195,11 @@ else:
 
         **Fitur Utama:**
         - Deteksi helm menggunakan kamera
+        - Deteksi dari gambar (.jpg/.png)
         - Deteksi dari video (.mp4)
         - Visualisasi bounding box
 
         Aplikasi ini dikembangkan sebagai bagian dari penelitian dan tugas akhir.
         """
     )
+
